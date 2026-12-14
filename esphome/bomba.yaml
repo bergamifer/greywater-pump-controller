@@ -1,14 +1,25 @@
-# Controlador de la bomba de aguas grises — ESP32-WROOM-32U + módulo de 4 relés
-# (es lo que había a mano; sólo el canal 1 tiene algo cableado por ahora).
+# Controlador de la bomba de aguas grises — ESP32-WROOM-32U + 1 relé.
+#
+# PINES (2026-12-08, versión de 1 relé):
+#   GPIO26  relé: bomba (contacto NO) — IN4 del módulo de 4 relés (09/12/2026; antes GPIO32/IN1)
+#   GPIO32 / GPIO33 / GPIO25  IN1 / IN2 / IN3: «Relé 1/2/3», sin uso, expuestos en HA, arrancan apagados
+#   GPIO27  DHT22 (temperatura y humedad del aire en la cámara)
+#   GPIO34  NTC 10k B3950 (sólo entrada analógica): 3V3 — 10 kΩ — GPIO34 — NTC — GND
+#   Sin flotantes: el nivel lo mide el sensor Zigbee directo en HA.
+#   El sensor de nivel Zigbee toma los 5 V directo de la fuente (ya no pasa por un relé).
 #
 # Mismo hardware que el equipo de la electroválvula (../ESP32Wroom32U_Electrovalvulas/),
 # pero es OTRA placa física: cada una tiene su nombre, su IP y su clave de API.
 #
-# Pines elegidos (GPIO32, 33, 25, 26): las mismas cuatro patas contiguas del header
-# izquierdo del devkit que se usaron en el otro equipo — sirven de salida, no son
-# pines de arranque (strapping) y no emiten ningún pulso al bootear, a diferencia de
+# GPIO26 para el relé (IN4, el relé de la punta donde quedó cableada la bomba): igual que
+# GPIO32, sirve de salida, no es
+# pin de arranque (strapping) y no emiten ningún pulso al bootear, a diferencia de
 # GPIO0/2/5/12/14/15, que harían arrancar algo un instante cada vez que se enciende
 # el equipo.
+#
+# POLÍTICA: la lógica de cuándo bombear vive en Home Assistant (lluvia fuerte, nivel, etc.).
+# Acá sólo quedan las protecciones que tienen que funcionar aunque se caiga HA o el WiFi:
+# el tiempo máximo de marcha.
 #
 # QUÉ SIGNIFICA CADA ESTADO (cadena completa, del tablero al canal):
 #
@@ -25,9 +36,8 @@
 # el relé debe comandar un CONTACTOR y no la bomba directamente.
 #
 # rele_invertido "true" = el módulo de relé se activa con nivel BAJO (lo habitual en
-# los módulos de 4 canales con optoacoplador). Si el relé hace click al revés,
-# cambiar a "false" — es una sola constante para los 4 canales porque son el mismo
-# módulo físico.
+# los módulos de relé con optoacoplador). Si el relé hace click al revés,
+# cambiar a "false".
 
 substitutions:
   rele_invertido: "true"
@@ -71,14 +81,44 @@ status_led:
     number: GPIO2
     inverted: false
 
-# restore_mode ALWAYS_OFF en los 4: después de un corte de luz todo arranca apagado,
+# restore_mode ALWAYS_OFF: después de un corte de luz todo arranca apagado,
 # nada se enciende solo.
 switch:
+  # Relés 1 a 3 del módulo: sin uso por ahora, expuestos en HA para usarlos más
+  # adelante. Arrancan siempre APAGADOS (también después de un corte de luz).
+  # Nombres según el esquema original: IN2 era el corte Zigbee, IN3 el burbujeador.
+  - platform: gpio
+    name: "Relé 1"
+    id: rele_1
+    icon: mdi:electric-switch
+    pin:
+      number: GPIO32
+      inverted: ${rele_invertido}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    name: "Relé 2"
+    id: rele_2
+    icon: mdi:electric-switch
+    pin:
+      number: GPIO33
+      inverted: ${rele_invertido}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    name: "Relé 3"
+    id: rele_3
+    icon: mdi:electric-switch
+    pin:
+      number: GPIO25
+      inverted: ${rele_invertido}
+    restore_mode: ALWAYS_OFF
+
   - platform: gpio
     name: "Bomba"
     id: rele_bomba
     pin:
-      number: GPIO32
+      number: GPIO26
       inverted: ${rele_invertido}
     restore_mode: ALWAYS_OFF
     icon: mdi:pump
@@ -87,33 +127,6 @@ switch:
       - script.execute: bomba_timeout
     on_turn_off:
       - script.stop: bomba_timeout
-
-  - platform: gpio
-    name: "Canal 2 (libre)"
-    id: rele_canal_2
-    pin:
-      number: GPIO33
-      inverted: ${rele_invertido}
-    restore_mode: ALWAYS_OFF
-    icon: mdi:electric-switch
-
-  - platform: gpio
-    name: "Canal 3 (libre)"
-    id: rele_canal_3
-    pin:
-      number: GPIO25
-      inverted: ${rele_invertido}
-    restore_mode: ALWAYS_OFF
-    icon: mdi:electric-switch
-
-  - platform: gpio
-    name: "Canal 4 (libre)"
-    id: rele_canal_4
-    pin:
-      number: GPIO26
-      inverted: ${rele_invertido}
-    restore_mode: ALWAYS_OFF
-    icon: mdi:electric-switch
 
 # Lo mismo en palabras, para quien mire el tablero sin conocer el sistema.
 text_sensor:
@@ -129,6 +142,13 @@ text_sensor:
     ip_address:
       name: "Dirección IP"
 
+  - platform: debug
+    reset_reason:
+      name: "Motivo del último reinicio"
+
+debug:
+  update_interval: 3600s
+
 button:
   - platform: restart
     name: "Reiniciar"
@@ -138,32 +158,88 @@ sensor:
     name: "Señal WiFi"
     update_interval: 60s
 
+  - platform: uptime
+    name: "Tiempo encendido"
+    update_interval: 60s
+
+  # DHT22 / AM2302 a 3V3. Módulo de 3 patas: ya trae pull-up. Sensor suelto: 10 kΩ
+  # entre DATA y 3V3 (4,7 kΩ si el cable pasa de ~2 m).
+  - platform: dht
+    pin: GPIO27
+    model: AM2302
+    update_interval: 60s
+    temperature:
+      name: "Temperatura cámara"
+    humidity:
+      name: "Humedad cámara"
+
+  # NTC 10k B3950 en divisor con 10 kΩ fijo: 3V3 — 10 kΩ — GPIO34 — NTC — GND.
+  # GPIO34 es del ADC1 (funciona con WiFi) y es sólo entrada. Si la lectura sube cuando
+  # debería bajar, el divisor está cableado al revés: cambiar DOWNSTREAM por UPSTREAM.
+  - platform: adc
+    id: ntc_tension
+    pin: GPIO34
+    attenuation: 12db
+    # El ADC del ESP32 es ruidoso y el cable largo del NTC levanta interferencia:
+    # 64 lecturas promediadas cada 5 s, y abajo mediana + promedio de 1 minuto.
+    samples: 64
+    update_interval: 5s
+    internal: true
+  - platform: resistance
+    id: ntc_resistencia
+    sensor: ntc_tension
+    configuration: DOWNSTREAM
+    resistor: 10kOhm
+    internal: true
+  - platform: ntc
+    sensor: ntc_resistencia
+    name: "Temperatura NTC"
+    calibration:
+      b_constant: 3950
+      reference_temperature: 25°C
+      reference_resistance: 10kOhm
+    filters:
+      - median:            # descarta los picos sueltos
+          window_size: 7
+          send_every: 1
+      - sliding_window_moving_average:
+          window_size: 12  # 12 × 5 s = 1 min
+          send_every: 12
+
+
+
 # ---------------------------------------------------------------------------
 # Apagado de seguridad por tiempo (watchdog de marcha)
 # ---------------------------------------------------------------------------
 # La bomba se apaga SOLA al cumplirse el "Tiempo máximo de marcha", pase lo que pase con
 # Home Assistant o el WiFi: el temporizador corre dentro del propio ESP32. Evita trabajar
 # en seco o vaciar de más. El valor se ajusta desde HA y sobrevive a reinicios.
+# 0 = sin límite (por ejemplo, si HA tiene que bombear durante una tormenta larga).
 number:
   - platform: template
     name: "Tiempo máximo de marcha"
     id: max_run_minutes
     icon: mdi:timer-alert-outline
     unit_of_measurement: "min"
-    min_value: 1
-    max_value: 120
+    min_value: 0
+    max_value: 240
     step: 1
     initial_value: 30
     restore_value: true
     optimistic: true
     mode: box
 
+
 script:
   - id: bomba_timeout
     mode: restart
     then:
-      - delay: !lambda 'return (uint32_t) (id(max_run_minutes).state * 60000.0f);'
-      - logger.log:
-          level: WARN
-          format: "Tiempo maximo de marcha alcanzado: apagando la bomba"
-      - switch.turn_off: rele_bomba
+      - if:
+          condition:
+            lambda: 'return id(max_run_minutes).state > 0;'
+          then:
+            - delay: !lambda 'return (uint32_t) (id(max_run_minutes).state * 60000.0f);'
+            - logger.log:
+                level: WARN
+                format: "Tiempo maximo de marcha alcanzado: apagando la bomba"
+            - switch.turn_off: rele_bomba

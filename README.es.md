@@ -47,9 +47,70 @@ antes de conectar una bomba.
 | Función | GPIO | Notas |
 |---|---|---|
 | Bomba (relé 1) | 32 | no es pin de arranque (*strapping*), no emite pulsos al bootear |
-| Canales libres 2 / 3 / 4 | 33 / 25 / 26 | ídem |
+| Corte 5 V sensor Zigbee (relé 2, contacto NC) | 33 | |
+| Burbujeador (relé 3) | 25 | futuro |
+| Canal libre 4 | 26 | |
+| DHT22 / flotante bajo / flotante alto | 27 / 18 / 19 | |
 | LED de estado | 2 | parpadea ante problemas de WiFi/API |
 | Entradas analógicas libres | 34, 35, 36, 39 | ADC1 (ADC2 no funciona con WiFi activo) |
+
+### Ampliación 2026-12 (compilado, sin flashear)
+
+![Conexionado del control](docs/conexionado-control.svg)
+
+| Pieza | Conexión | Notas |
+|---|---|---|
+| DHT22 / AM2302 | DATA→GPIO27, +→3V3, −→GND | Sensor suelto: 10 kΩ DATA–3V3 |
+| Flotante BAJO | GPIO18 y GND | Encima de la toma de la bomba. Abierto (o cable cortado) = nivel bajo → la bomba se apaga y no arranca |
+| Flotante ALTO | GPIO19 y GND | Alarma de rebalse |
+| Sensor de nivel Zigbee | **+5V → COM del relé 2, NC del relé 2 → + del sensor**; GND directo | En reposo el sensor tiene 5 V; el botón "Reiniciar sensor de nivel Zigbee" lo apaga 10 s |
+
+- **Nivel continuo: el sensor Zigbee**, directo en HA (el ultrasonido propio se descartó el 2026-12-01).
+- **Relé 3 (GPIO25) = "Burbujeador"**, reservado para un aireador futuro, contacto NO, lo maneja HA.
+- **Cuándo bombear lo decide Home Assistant** (p. ej. vaciar ante lluvia fuerte). El firmware sólo
+  mantiene las protecciones locales.
+- El flotante bajo y el temporizador funcionan aunque se caiga HA o el WiFi.
+- Alimentación: fuente de **5 V / 2 A** al pin 5V del devkit; de ahí salen relés y sensor Zigbee.
+
+### Versión instalada: 1 relé + NTC, 2026-12-08 (flasheada y probada en placa)
+
+Al final se armó con **un solo relé** (bomba). Los relés de corte del Zigbee, burbujeador y
+canal 4 salieron del firmware; el sensor Zigbee toma 5 V directo de la fuente. La versión de
+4 relés quedó descrita abajo como referencia.
+
+| Pin | Uso |
+|---|---|
+| GPIO26 | relé de la bomba (NO) — IN4 |
+| GPIO32 / 33 / 25 | Relé 1 / 2 / 3 (IN1–IN3), sin uso, expuestos en HA, arrancan apagados |
+| GPIO27 | DHT22 → "Temperatura cámara" / "Humedad cámara" |
+| GPIO34 | NTC 10k B3950: 3V3 — 10 kΩ — GPIO34 — NTC — GND → "Temperatura NTC" |
+
+Probado en placa el 2026-12-08: flasheo por USB, luego OTA por WiFi; DHT22 (26,7 °C, 62 %) y
+NTC (25,3 °C) leen valores coherentes. Relé cableado a la bomba: sin probar.
+
+Sin flotantes (2026-12-08): no hay ninguno instalado, así que salieron del firmware junto con
+el enclavamiento por nivel bajo. La bomba se puede prender siempre; sólo queda el tiempo
+máximo de marcha. El nivel lo da el sensor Zigbee en HA. Pinout: `docs/pinout-devkitc-1rele.svg`.
+
+### Pinout de soldadura (DevKitC V4 de 38 pines + placa de 4 relés), 2026-12-08
+
+![Pinout](docs/pinout-devkitc-4reles.svg)
+
+| Pata del DevKitC (contando desde la antena) | Cable |
+|---|---|
+| J2-1 · 3V3 | + del DHT22 |
+| J2-7 / 8 / 9 / 10 · IO32 / 33 / 25 / 26 | IN1 / IN2 / IN3 sin uso (Relé 1/2/3) / IN4 bomba |
+| J2-11 · IO27 | DATA del DHT22 |
+| J2-14 · GND | GND del módulo de relés y − del DHT22 |
+| J2-19 · 5V | +5V de la fuente y VCC del módulo de relés |
+| J3-1 · GND | − de la fuente y − del sensor Zigbee |
+| J3-7 · GND | común de los dos flotantes |
+| J3-8 · IO19 | flotante ALTO |
+| J3-9 · IO18 | flotante BAJO |
+
+Borneras: K1 COM = fase, NO → bomba · K2 COM = 5V (puente desde el pin VCC del módulo), NC → + del sensor
+Zigbee · K3 COM = fase, NO → burbujeador · K4 libre. El gabinete de `hardware/gabinete/` es para el relé de
+1 canal: la placa de 4 no entra.
 
 ### Conexionado
 
@@ -87,7 +148,7 @@ conmuta al revés, cambiar esa constante en `esphome/bomba.yaml`.
 
 ### Apagado de seguridad
 
-Ajustá **"Tiempo máximo de marcha"** (1-120 min) desde Home Assistant o la página web del equipo. Al encender la
+Ajustá **"Tiempo máximo de marcha"** (0-240 min; 0 = sin límite) desde Home Assistant o la página web del equipo. Al encender la
 bomba arranca el temporizador; al apagarla, o al vencer el tiempo, se detiene. El valor sobrevive a reinicios.
 
 ## Estructura del repositorio
@@ -109,7 +170,7 @@ bomba arranca el temporizador; al apagarla, o al vencer el tiempo, se detiene. E
 
 - [x] Apagado de seguridad por tiempo
 - [x] CI: validar y compilar el firmware
-- [ ] Sensor de nivel/humedad para operación automática
+- [x] Flotantes, DHT22, 5 V para el sensor Zigbee y relé de burbujeador — en YAML, falta probar en placa
 - [ ] Probar en banco el temporizador y la polaridad del relé; fotos de la instalación
 - [ ] Reserva de IP en el router y dashboard dedicado en Home Assistant
 
